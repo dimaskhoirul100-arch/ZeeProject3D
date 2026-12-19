@@ -1,0 +1,49 @@
+name: ZeeProject3D
+
+on:
+  workflow_dispatch:
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack project zip
+        run: |
+          rm -rf _build
+          mkdir -p _build
+          unzip -q "bagas_project.zip" -d _build
+          TOP_COUNT=$(find _build -mindepth 1 -maxdepth 1 | wc -l)
+          if [ "$TOP_COUNT" -eq 1 ]; then
+            ONLY_DIR=$(find _build -mindepth 1 -maxdepth 1 -type d)
+            if [ -n "$ONLY_DIR" ]; then
+              mv "$ONLY_DIR"/* "$ONLY_DIR"/.[!.]* _build/ 2>/dev/null || true
+              rmdir "$ONLY_DIR" 2>/dev/null || true
+            fi
+          fi
+          ls -la _build
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        working-directory: _build
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Render video
+        working-directory: _build
+        env:
+          VIDEO: 03_bagas
+        run: npx remotion render src/index.ts Video out/bagas.mp4 --codec h264
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bagas-video
+          path: _build/out/bagas.mp4
