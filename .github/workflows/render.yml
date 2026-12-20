@@ -2,6 +2,27 @@ name: ZeeProject3D
 
 on:
   workflow_dispatch:
+    inputs:
+      zip_url:
+        description: "Direct link .zip (kosongkan kalau pakai zip_file di repo)"
+        required: false
+        default: ""
+        type: string
+      zip_file:
+        description: "Nama file ZIP di root repo (dipakai jika zip_url kosong)"
+        required: false
+        default: "Gardu_Suroso_Render.zip"
+        type: string
+      comp_id:
+        description: "ID komposisi Remotion"
+        required: false
+        default: "Video"
+        type: string
+      output_name:
+        description: "Nama file output .mp4 (tanpa .mp4)"
+        required: false
+        default: "bagas"
+        type: string
 
 jobs:
   render:
@@ -11,9 +32,14 @@ jobs:
 
       - name: Unpack project zip
         run: |
-          rm -rf _build
+          rm -rf _build project.zip
           mkdir -p _build
-          unzip -q "bagas_project.zip" -d _build
+          if [ -n "${{ inputs.zip_url }}" ]; then
+            curl -fL "${{ inputs.zip_url }}" -o project.zip
+            unzip -q "project.zip" -d _build
+          else
+            unzip -q "${{ inputs.zip_file }}" -d _build
+          fi
           TOP_COUNT=$(find _build -mindepth 1 -maxdepth 1 | wc -l)
           if [ "$TOP_COUNT" -eq 1 ]; then
             ONLY_DIR=$(find _build -mindepth 1 -maxdepth 1 -type d)
@@ -41,9 +67,11 @@ jobs:
         working-directory: _build
         env:
           VIDEO: 03_bagas
-        run: npx remotion render src/index.ts Video out/bagas.mp4 --codec h264
+        run: |
+          mkdir -p out
+          npx remotion render src/index.ts "${{ inputs.comp_id }}" "out/${{ inputs.output_name }}.mp4" --codec h264
 
       - uses: actions/upload-artifact@v4
         with:
-          name: bagas-video
-          path: _build/out/bagas.mp4
+          name: ${{ inputs.output_name }}-video
+          path: _build/out/${{ inputs.output_name }}.mp4
