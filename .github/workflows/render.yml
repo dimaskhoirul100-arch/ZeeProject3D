@@ -21,7 +21,7 @@ on:
       output_name:
         description: "Nama file output .mp4 (tanpa .mp4)"
         required: false
-        default: "bagas"
+        default: "Suroso"
         type: string
 
 jobs:
@@ -55,23 +55,24 @@ jobs:
           node-version: 20
 
       - name: Install dependencies
-        working-directory: _build
         run: |
-          if [ -f package-lock.json ]; then
-            npm ci --no-audit --no-fund
+          APP_DIR=$(find _build -maxdepth 3 -name "package.json" -not -path "*/__MACOSX/*" | head -n 1 | xargs -r dirname)
+          test -n "$APP_DIR"
+          echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
+          if [ -f "$APP_DIR/package-lock.json" ]; then
+            npm --prefix "$APP_DIR" ci --no-audit --no-fund
           else
-            npm install --no-audit --no-fund
+            npm --prefix "$APP_DIR" install --no-audit --no-fund
           fi
 
       - name: Render video
-        working-directory: _build
         env:
           VIDEO: 03_bagas
         run: |
-          mkdir -p out
-          npx remotion render src/index.ts "${{ inputs.comp_id }}" "out/${{ inputs.output_name }}.mp4" --codec h264
+          mkdir -p "$APP_DIR/out"
+          npx --prefix "$APP_DIR" remotion render "$APP_DIR/src/index.ts" "${{ inputs.comp_id }}" "$APP_DIR/out/${{ inputs.output_name }}.mp4" --codec h264
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.output_name }}-video
-          path: _build/out/${{ inputs.output_name }}.mp4
+          path: ${{ env.APP_DIR }}/out/${{ inputs.output_name }}.mp4
