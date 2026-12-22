@@ -1,58 +1,76 @@
-name: video
-on: [push, workflow_dispatch]
+name: render-video
+on:
+  push:
+  workflow_dispatch:
+env:
+  TOTAL_FRAMES: 3930
+  PARTS: 12
 jobs:
   frames:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
         part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip kalau ada ZIP di root
-        run: |
-          shopt -s nullglob
-          for z in *.zip; do unzip -o -q "$z"; done
-          test -f package.json
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-          npm ci
-          npx remotion browser ensure
-      - name: Render bagian
+      - name: Siapkan proyek (unzip kalau ada ZIP)
         run: |
-          TOTAL=4442
-          A=$(( TOTAL * ${{ matrix.part }} / 12 ))
-          B=$(( TOTAL * (${{ matrix.part }} + 1) / 12 - 1 ))
-          npx remotion render src/index.ts Video out/frames --sequence --image-format=jpeg --jpeg-quality=92 \
-            --image-sequence-pattern='frame-[frame].[ext]' --frames=$A-$B --gl=swangle --concurrency=2
+          Z=$(ls *.zip 2>/dev/null | head -n 1 || true)
+          if [ -n "$Z" ]; then mkdir -p _build && unzip -q -o "$Z" -d _build; R=_build; else R=.; fi
+          P=$(find "$R" -maxdepth 3 -name remotion.config.ts -not -path '*/node_modules/*' | head -n 1)
+          test -n "$P" || { echo "Proyek tidak ketemu. Upload wira-short.zip ke root repo."; exit 1; }
+          echo "PROJ=$(dirname "$P")" >> "$GITHUB_ENV"
+      - name: Install
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          cd "$PROJ" && npm ci --no-audit --no-fund && npx remotion browser ensure
+      - name: Render frame
+        run: |
+          cd "$PROJ"
+          PER=$(( (TOTAL_FRAMES + PARTS - 1) / PARTS ))
+          A=$(( ${{ matrix.part }} * PER ))
+          B=$(( A + PER - 1 ))
+          if [ $B -ge $TOTAL_FRAMES ]; then B=$(( TOTAL_FRAMES - 1 )); fi
+          VIDEO=wira npx remotion render src/index.ts Video "$GITHUB_WORKSPACE/frames" --sequence --image-format=jpeg --jpeg-quality=95 --frames=$A-$B --gl=swangle --concurrency=1 --timeout=120000
       - uses: actions/upload-artifact@v4
         with:
           name: frames-${{ matrix.part }}
-          path: out/frames
+          path: frames/*.jpeg
           retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
   video:
     needs: frames
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          shopt -s nullglob
-          for z in *.zip; do unzip -o -q "$z"; done
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
+      - name: Siapkan proyek
+        run: |
+          Z=$(ls *.zip 2>/dev/null | head -n 1 || true)
+          if [ -n "$Z" ]; then mkdir -p _build && unzip -q -o "$Z" -d _build; R=_build; else R=.; fi
+          A=$(find "$R" -maxdepth 6 -path '*public/wira/mix.flac' | head -n 1)
+          test -n "$A" || { echo "mix.flac tidak ketemu"; exit 1; }
+          echo "AUDIO=$A" >> "$GITHUB_ENV"
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - uses: actions/download-artifact@v4
         with:
           pattern: frames-*
           path: frames
           merge-multiple: true
       - name: Rakit MP4
-        run: python3 tools/assemble.py frames 4442
+        run: |
+          N=$(ls frames/*.jpeg | wc -l)
+          echo "frame: $N / $TOTAL_FRAMES"
+          test "$N" -eq "$TOTAL_FRAMES" || { echo "Frame kurang"; exit 1; }
+          ls frames/*.jpeg | sort -V | xargs cat | ffmpeg -y -f image2pipe -framerate 30 -c:v mjpeg -i - -i "$AUDIO" -c:v libx264 -preset slow -crf 17 -vf "scale=in_range=full:out_range=tv,format=yuv420p" -c:a aac -b:a 256k -shortest -movflags +faststart video-final.mp4
+          ls -lh video-final.mp4
       - uses: actions/upload-artifact@v4
         with:
           name: video-final
           path: video-final.mp4
+          if-no-files-found: error
