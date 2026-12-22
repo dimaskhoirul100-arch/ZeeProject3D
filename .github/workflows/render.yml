@@ -1,62 +1,43 @@
 name: render-video
 on:
-  push:
   workflow_dispatch:
-env:
-  TOTAL_FRAMES: 3930
-  PARTS: 12
+  push:
+    branches: [main]
 jobs:
   frames:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@v4
+      - name: Unzip kalau ZIP ada di root
+        run: for z in *.zip; do if [ -f "$z" ]; then unzip -o -q "$z" -x '.github/*'; fi; done
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Siapkan proyek (unzip kalau ada ZIP)
+      - name: Pasang Playwright
         run: |
-          Z=$(ls *.zip 2>/dev/null | head -n 1 || true)
-          if [ -n "$Z" ]; then mkdir -p _build && unzip -q -o "$Z" -d _build; R=_build; else R=.; fi
-          P=$(find "$R" -maxdepth 3 -name remotion.config.ts -not -path '*/node_modules/*' | head -n 1)
-          test -n "$P" || { echo "Proyek tidak ketemu. Upload wira-short.zip ke root repo."; exit 1; }
-          echo "PROJ=$(dirname "$P")" >> "$GITHUB_ENV"
-      - name: Install
-        run: |
-          sudo apt-get update && sudo apt-get install -y ffmpeg
-          cd "$PROJ" && npm ci --no-audit --no-fund && npx remotion browser ensure
-      - name: Render frame
-        run: |
-          cd "$PROJ"
-          PER=$(( (TOTAL_FRAMES + PARTS - 1) / PARTS ))
-          A=$(( ${{ matrix.part }} * PER ))
-          B=$(( A + PER - 1 ))
-          if [ $B -ge $TOTAL_FRAMES ]; then B=$(( TOTAL_FRAMES - 1 )); fi
-          VIDEO=wira npx remotion render src/index.ts Video "$GITHUB_WORKSPACE/frames" --sequence --image-format=jpeg --jpeg-quality=95 --frames=$A-$B --gl=swangle --concurrency=1 --timeout=120000
+          npm install --no-save playwright@1.56.1
+          npx playwright install --with-deps chromium
+      - name: Render
+        run: node render.mjs --part ${{ matrix.part }} 12
       - uses: actions/upload-artifact@v4
         with:
           name: frames-${{ matrix.part }}
-          path: frames/*.jpeg
+          path: frames/
           retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
   video:
     needs: frames
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Siapkan proyek
-        run: |
-          Z=$(ls *.zip 2>/dev/null | head -n 1 || true)
-          if [ -n "$Z" ]; then mkdir -p _build && unzip -q -o "$Z" -d _build; R=_build; else R=.; fi
-          A=$(find "$R" -maxdepth 6 -path '*public/wira/mix.flac' | head -n 1)
-          test -n "$A" || { echo "mix.flac tidak ketemu"; exit 1; }
-          echo "AUDIO=$A" >> "$GITHUB_ENV"
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Unzip kalau ZIP ada di root
+        run: for z in *.zip; do if [ -f "$z" ]; then unzip -o -q "$z" -x '.github/*'; fi; done
+      - name: Pasang ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - uses: actions/download-artifact@v4
         with:
           pattern: frames-*
@@ -64,13 +45,9 @@ jobs:
           merge-multiple: true
       - name: Rakit MP4
         run: |
-          N=$(ls frames/*.jpeg | wc -l)
-          echo "frame: $N / $TOTAL_FRAMES"
-          test "$N" -eq "$TOTAL_FRAMES" || { echo "Frame kurang"; exit 1; }
-          ls frames/*.jpeg | sort -V | xargs cat | ffmpeg -y -f image2pipe -framerate 30 -c:v mjpeg -i - -i "$AUDIO" -c:v libx264 -preset slow -crf 17 -vf "scale=in_range=full:out_range=tv,format=yuv420p" -c:a aac -b:a 256k -shortest -movflags +faststart video-final.mp4
-          ls -lh video-final.mp4
+          test "$(ls frames | wc -l)" -eq 4214
+          ffmpeg -y -framerate 30 -i frames/f%05d.jpg -i audio/mix.wav -c:v libx264 -preset medium -crf 19 -pix_fmt yuv420p -c:a aac -b:a 192k -shortest -movflags +faststart Utang-Bukan-Akhir.mp4
       - uses: actions/upload-artifact@v4
         with:
-          name: video-final
-          path: video-final.mp4
-          if-no-files-found: error
+          name: video-Utang-Bukan-Akhir
+          path: Utang-Bukan-Akhir.mp4
