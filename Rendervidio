@@ -1,0 +1,52 @@
+name: Render video
+on: workflow_dispatch
+jobs:
+  frames:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack zip kalau ada
+        run: |
+          Z=$(ls *.zip 2>/dev/null | head -n1 || true)
+          if [ -n "$Z" ] && [ ! -d web ]; then unzip -oq "$Z"; fi
+          ls
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install playwright@1.49.0 && npx playwright install --with-deps chromium
+      - name: Render frames
+        run: |
+          S=$((${{ matrix.part }} * 412)); E=$((S + 411)); [ $E -gt 4935 ] && E=4935
+          RESUME=1 node render.mjs frames "$S-$E"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frames-${{ matrix.part }}
+          path: frames
+          retention-days: 2
+  video:
+    needs: frames
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack zip kalau ada
+        run: |
+          Z=$(ls *.zip 2>/dev/null | head -n1 || true)
+          if [ -n "$Z" ] && [ ! -d web ]; then unzip -oq "$Z"; fi
+      - uses: actions/download-artifact@v4
+        with:
+          path: frames
+          pattern: frames-*
+          merge-multiple: true
+      - run: pip install numpy
+      - run: python3 sound.py
+      - name: Encode MP4
+        run: |
+          ffmpeg -y -framerate 30 -i frames/f%04d.jpg -i out/audio_mix.wav -c:v libx264 -crf 17 -pix_fmt yuv420p -c:a aac -b:a 192k -af "alimiter=limit=0.89" -shortest -movflags +faststart karyo_video.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video-final
+          path: karyo_video.mp4
