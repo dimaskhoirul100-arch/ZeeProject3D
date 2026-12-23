@@ -2,52 +2,75 @@ name: render-video
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    paths: ['**.zip', '.github/workflows/main.yml']
+
+env:
+  VIDEO: '03_prawira'
+  TOTAL: '4062'
+
 jobs:
   frames:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
         part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip kalau ZIP ada di root
-        run: for z in *.zip; do if [ -f "$z" ]; then unzip -o -q "$z" -x '.github/*'; fi; done
+      - name: Unzip project
+        run: |
+          Z=$(ls *.zip 2>/dev/null | sort -V | tail -1 || true)
+          if [ -n "$Z" ]; then echo "unzip $Z"; unzip -q -o "$Z"; fi
+          test -f package.json || { echo "package.json not found: put the ZIP in the repo root"; exit 1; }
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Pasang Playwright
+      - name: Install
         run: |
-          npm install --no-save playwright@1.56.1
-          npx playwright install --with-deps chromium
-      - name: Render
-        run: node render.mjs --part ${{ matrix.part }} 12
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          npm ci --no-audit --no-fund
+          npx remotion browser ensure
+      - name: Render frames
+        run: |
+          SIZE=$(( (TOTAL + 11) / 12 ))
+          A=$(( ${{ matrix.part }} * SIZE ))
+          B=$(( A + SIZE - 1 ))
+          if [ $B -ge $TOTAL ]; then B=$(( TOTAL - 1 )); fi
+          echo "frames $A-$B"
+          npx remotion render src/index.ts Video out/frames --sequence --image-format=jpeg --jpeg-quality=94 \
+            --frames=$A-$B --gl=swangle --concurrency=1 --timeout=600000
       - uses: actions/upload-artifact@v4
         with:
           name: frames-${{ matrix.part }}
-          path: frames/
-          retention-days: 1
+          path: out/frames/*.jpeg
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
   video:
     needs: frames
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip kalau ZIP ada di root
-        run: for z in *.zip; do if [ -f "$z" ]; then unzip -o -q "$z" -x '.github/*'; fi; done
-      - name: Pasang ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Unzip project
+        run: |
+          Z=$(ls *.zip 2>/dev/null | sort -V | tail -1 || true)
+          if [ -n "$Z" ]; then unzip -q -o "$Z"; fi
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
       - uses: actions/download-artifact@v4
         with:
           pattern: frames-*
-          path: frames
+          path: out/frames
           merge-multiple: true
-      - name: Rakit MP4
-        run: |
-          test "$(ls frames | wc -l)" -eq 4214
-          ffmpeg -y -framerate 30 -i frames/f%05d.jpg -i audio/mix.wav -c:v libx264 -preset medium -crf 19 -pix_fmt yuv420p -c:a aac -b:a 192k -shortest -movflags +faststart Utang-Bukan-Akhir.mp4
+      - name: Assemble MP4
+        run: python3 src/engine/tools/assemble.py out/frames public/prawira/mix.flac out/video-final.mp4 $TOTAL
       - uses: actions/upload-artifact@v4
         with:
-          name: video-Utang-Bukan-Akhir
-          path: Utang-Bukan-Akhir.mp4
+          name: video-final
+          path: out/video-final.mp4
+          compression-level: 0
