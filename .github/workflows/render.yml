@@ -1,89 +1,76 @@
-name: Render Muara Banten
+name: Render Video
 on:
-  workflow_dispatch:
   push:
-    paths: ['**.zip']
-
-env:
-  VIDEO: 03_banten
-  TOTAL: 4793
-  PER: 400
-
+  workflow_dispatch:
 jobs:
   frames:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
         part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@v4
-      - name: Cari proyek (unzip kalau perlu)
+      - name: Unzip dan cari folder proyek
         run: |
-          if [ ! -f package.json ]; then
-            ZIP=$(ls -t ./*.zip | head -n 1)
-            unzip -q -o "$ZIP" -d _src
-            echo "PROJ=$(dirname "$(find _src -name package.json -not -path '*/node_modules/*' | head -n 1)")" >> "$GITHUB_ENV"
-          else
-            echo "PROJ=." >> "$GITHUB_ENV"
-          fi
+          for z in *.zip; do [ -f "$z" ] && unzip -oq "$z"; done
+          F=$(find . -name cek_kamera.mjs -not -path '*/node_modules/*' | head -n1)
+          [ -n "$F" ] || { echo "Proyek tidak ditemukan. Pastikan ZIP ada di root repo."; exit 1; }
+          echo "PROYEK=$(dirname "$F")" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - name: Install paket
+      - name: Install ffmpeg dan Chromium
         run: |
-          cd "$PROJ"
-          npm ci
-          npx remotion browser ensure
-          ffmpeg -v error -y -i public/banten/mix.flac public/banten/mix.wav
-      - name: Cek gate
-        if: matrix.part == 0
-        run: cd "$PROJ" && npm run gates
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          cd "$PROYEK"
+          npm install --no-save playwright@1.63.0
+          npx playwright install --with-deps chromium
+      - name: Gate kamera
+        run: cd "$PROYEK" && node cek_kamera.mjs
       - name: Render frame
         run: |
-          cd "$PROJ"
-          A=$(( ${{ matrix.part }} * PER ))
-          B=$(( A + PER - 1 ))
-          if [ $B -ge $TOTAL ]; then B=$(( TOTAL - 1 )); fi
-          npx remotion render src/index.ts Video "$GITHUB_WORKSPACE/frames" --sequence --image-format=jpeg --jpeg-quality=94 --frames=$A-$B --concurrency=2 --gl=swangle --timeout=600000
+          cd "$PROYEK"
+          TOTAL=4262
+          SIZE=$(( (TOTAL + 11) / 12 ))
+          A=$(( ${{ matrix.part }} * SIZE ))
+          B=$(( A + SIZE - 1 ))
+          [ $B -ge $TOTAL ] && B=$(( TOTAL - 1 ))
+          node render.mjs frames "$A-$B"
+          mkdir -p "$GITHUB_WORKSPACE/hasil"
+          cp frames/*.jpg "$GITHUB_WORKSPACE/hasil/"
       - uses: actions/upload-artifact@v4
         with:
           name: frames-${{ matrix.part }}
-          path: frames/*.jpeg
-          retention-days: 3
+          path: hasil/*.jpg
+          retention-days: 1
           compression-level: 0
-
   video:
     needs: frames
     runs-on: ubuntu-latest
-    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - name: Cari proyek (unzip kalau perlu)
+      - name: Unzip dan cari folder proyek
         run: |
-          if [ ! -f package.json ]; then
-            ZIP=$(ls -t ./*.zip | head -n 1)
-            unzip -q -o "$ZIP" -d _src
-            echo "PROJ=$(dirname "$(find _src -name package.json -not -path '*/node_modules/*' | head -n 1)")" >> "$GITHUB_ENV"
-          else
-            echo "PROJ=." >> "$GITHUB_ENV"
-          fi
-      - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+          for z in *.zip; do [ -f "$z" ] && unzip -oq "$z"; done
+          F=$(find . -name cek_kamera.mjs | head -n1)
+          echo "PROYEK=$(dirname "$F")" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
           pattern: frames-*
           merge-multiple: true
-          path: frames
+          path: semua
       - name: Rakit MP4
         run: |
-          ffmpeg -v error -y -i "$PROJ/public/banten/mix.flac" mix.wav
-          python3 "$PROJ/src/engine/tools/assemble.py" frames mix.wav video-muara-banten.mp4 $TOTAL
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          N=$(ls semua/f*.jpg | wc -l)
+          [ "$N" -eq 4262 ] || { echo "Frame kurang: $N dari 4262"; exit 1; }
+          ffmpeg -v error -y -framerate 30 -i semua/f%04d.jpg -i "$PROYEK/audio/mix.wav" -map 0:v -map 1:a -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -c:a aac -b:a 192k -ac 2 -shortest -movflags +faststart hantu-beringin.mp4
+          ffprobe -v error -show_entries format=duration -show_entries stream=width,height,r_frame_rate -of compact hantu-beringin.mp4
       - uses: actions/upload-artifact@v4
         with:
-          name: video-muara-banten
-          path: video-muara-banten.mp4
-          compression-level: 0
+          name: video-hantu-beringin-gang-rawa
+          path: hantu-beringin.mp4
