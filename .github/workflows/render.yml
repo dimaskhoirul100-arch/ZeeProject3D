@@ -1,76 +1,63 @@
 name: render-video
 on:
-  workflow_dispatch:
   push:
-    paths: ['**.zip', '.github/workflows/main.yml']
-
-env:
-  VIDEO: '03_prawira'
-  TOTAL: '4062'
-
+  workflow_dispatch:
 jobs:
   frames:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip project
-        run: |
-          Z=$(ls *.zip 2>/dev/null | sort -V | tail -1 || true)
-          if [ -n "$Z" ]; then echo "unzip $Z"; unzip -q -o "$Z"; fi
-          test -f package.json || { echo "package.json not found: put the ZIP in the repo root"; exit 1; }
       - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Install
+        with: { node-version: 22 }
+      - name: Siapkan proyek
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-          npm ci --no-audit --no-fund
-          npx remotion browser ensure
-      - name: Render frames
+          shopt -s nullglob
+          for z in *.zip; do unzip -oq "$z"; done
+          DIR=$(dirname "$(find . -name render.mjs -not -path '*/node_modules/*' | head -1)")
+          echo "DIR=$DIR" >> "$GITHUB_ENV"
+          cd "$DIR"
+          npm i --no-save playwright@1.63.0
+          npx playwright install --with-deps chromium
+          node tools/camgate.mjs
+      - name: Render frame
         run: |
-          SIZE=$(( (TOTAL + 11) / 12 ))
-          A=$(( ${{ matrix.part }} * SIZE ))
-          B=$(( A + SIZE - 1 ))
-          if [ $B -ge $TOTAL ]; then B=$(( TOTAL - 1 )); fi
-          echo "frames $A-$B"
-          npx remotion render src/index.ts Video out/frames --sequence --image-format=jpeg --jpeg-quality=94 \
-            --frames=$A-$B --gl=swangle --concurrency=1 --timeout=600000
+          cd "$DIR"
+          TOTAL=$(node -p "require('./web/words.json').frames")
+          A=$(( TOTAL * ${{ matrix.part }} / 12 ))
+          B=$(( TOTAL * (${{ matrix.part }} + 1) / 12 - 1 ))
+          node render.mjs frames "$A-$B"
+          mkdir -p "$GITHUB_WORKSPACE/hasil" && cp frames/*.jpg "$GITHUB_WORKSPACE/hasil/"
       - uses: actions/upload-artifact@v4
         with:
           name: frames-${{ matrix.part }}
-          path: out/frames/*.jpeg
+          path: hasil
+          retention-days: 1
           compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
-
   video:
     needs: frames
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip project
-        run: |
-          Z=$(ls *.zip 2>/dev/null | sort -V | tail -1 || true)
-          if [ -n "$Z" ]; then unzip -q -o "$Z"; fi
-      - name: Install ffmpeg
+      - uses: actions/download-artifact@v4
+        with: { pattern: frames-*, merge-multiple: true, path: hasil }
+      - name: Rakit MP4
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: frames-*
-          path: out/frames
-          merge-multiple: true
-      - name: Assemble MP4
-        run: python3 src/engine/tools/assemble.py out/frames public/prawira/mix.flac out/video-final.mp4 $TOTAL
+          sudo apt-get install -y ffmpeg python3-numpy
+          shopt -s nullglob
+          for z in *.zip; do unzip -oq "$z"; done
+          DIR=$(dirname "$(find . -name render.mjs -not -path '*/node_modules/*' | head -1)")
+          mkdir -p "$DIR/frames" && mv hasil/*.jpg "$DIR/frames/"
+          cd "$DIR"
+          N=$(ls frames | wc -l); T=$(python3 -c "import json;print(json.load(open('web/words.json'))['frames'])")
+          echo "frame: $N dari $T"; test "$N" -eq "$T"
+          bash tools/finish.sh "$GITHUB_WORKSPACE/cabai-hendra-vs-haji-darwis.mp4"
       - uses: actions/upload-artifact@v4
         with:
-          name: video-final
-          path: out/video-final.mp4
-          compression-level: 0
+          name: video-cabai-hendra-vs-haji-darwis
+          path: cabai-hendra-vs-haji-darwis.mp4
