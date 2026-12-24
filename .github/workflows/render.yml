@@ -1,63 +1,63 @@
-name: render-video
+name: Render video
 on:
-  push:
   workflow_dispatch:
+  push:
+    branches: [main]
 jobs:
   frames:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
         part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@v4
+      - name: Unzip
+        run: for z in *.zip; do [ -f "$z" ] && unzip -oq "$z"; done; true
       - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - name: Siapkan proyek
+        with:
+          node-version: 22
+      - name: Render frames
         run: |
-          shopt -s nullglob
-          for z in *.zip; do unzip -oq "$z"; done
-          DIR=$(dirname "$(find . -name render.mjs -not -path '*/node_modules/*' | head -1)")
-          echo "DIR=$DIR" >> "$GITHUB_ENV"
-          cd "$DIR"
-          npm i --no-save playwright@1.63.0
+          cd "$(dirname "$(find . -name render.mjs -not -path '*/node_modules/*' | head -1)")"
+          npm install --no-save playwright@1.56.1
           npx playwright install --with-deps chromium
-          node tools/camgate.mjs
-      - name: Render frame
-        run: |
-          cd "$DIR"
-          TOTAL=$(node -p "require('./web/words.json').frames")
-          A=$(( TOTAL * ${{ matrix.part }} / 12 ))
-          B=$(( TOTAL * (${{ matrix.part }} + 1) / 12 - 1 ))
-          node render.mjs frames "$A-$B"
-          mkdir -p "$GITHUB_WORKSPACE/hasil" && cp frames/*.jpg "$GITHUB_WORKSPACE/hasil/"
+          N=4041
+          A=$(( ${{ matrix.part }} * N / 12 ))
+          B=$(( (${{ matrix.part }} + 1) * N / 12 - 1 ))
+          node render.mjs ../frames "$A-$B"
+          mkdir -p "$GITHUB_WORKSPACE/out_frames"
+          mv ../frames/*.jpg "$GITHUB_WORKSPACE/out_frames/"
       - uses: actions/upload-artifact@v4
         with:
           name: frames-${{ matrix.part }}
-          path: hasil
+          path: out_frames
           retention-days: 1
-          compression-level: 0
   video:
     needs: frames
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Unzip
+        run: for z in *.zip; do [ -f "$z" ] && unzip -oq "$z"; done; true
       - uses: actions/download-artifact@v4
-        with: { pattern: frames-*, merge-multiple: true, path: hasil }
-      - name: Rakit MP4
+        with:
+          pattern: frames-*
+          path: all_frames
+          merge-multiple: true
+      - name: Install ffmpeg dan numpy
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg python3-numpy
-          shopt -s nullglob
-          for z in *.zip; do unzip -oq "$z"; done
-          DIR=$(dirname "$(find . -name render.mjs -not -path '*/node_modules/*' | head -1)")
-          mkdir -p "$DIR/frames" && mv hasil/*.jpg "$DIR/frames/"
-          cd "$DIR"
-          N=$(ls frames | wc -l); T=$(python3 -c "import json;print(json.load(open('web/words.json'))['frames'])")
-          echo "frame: $N dari $T"; test "$N" -eq "$T"
-          bash tools/finish.sh "$GITHUB_WORKSPACE/bagas-penumpang-pancingan.mp4"
+          sudo apt-get install -y ffmpeg
+          pip install numpy
+      - name: Rakit MP4
+        run: |
+          test "$(ls all_frames | wc -l)" -eq 4041
+          cd "$(dirname "$(find . -name audio.py | head -1)")"
+          python3 audio.py
+          ffmpeg -v error -y -framerate 30 -i "$GITHUB_WORKSPACE/all_frames/f%04d.jpg" -i mix.wav -c:v libx264 -crf 19 -preset medium -pix_fmt yuv420p -c:a aac -b:a 192k -shortest -movflags +faststart "$GITHUB_WORKSPACE/botol-mbah-darso.mp4"
       - uses: actions/upload-artifact@v4
         with:
-          name: video-bagas-penumpang-pancingan
-          path: bagas-penumpang-pancingan.mp4
+          name: video-botol-mbah-darso
+          path: botol-mbah-darso.mp4
