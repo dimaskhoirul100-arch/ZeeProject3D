@@ -1,63 +1,85 @@
-name: Render video
+name: render-video
 on:
   workflow_dispatch:
   push:
     branches: [main]
+env:
+  TOTAL: 4650
+  PARTS: 12
+  NAME: cermin-di-lift
 jobs:
   frames:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip
-        run: for z in *.zip; do [ -f "$z" ] && unzip -oq "$z"; done; true
+      - name: Unzip proyek (kalau ZIP ada di root) dan cari folder proyek
+        run: |
+          z=$(ls *.zip 2>/dev/null | sort -V | tail -1 || true)
+          if [ -n "$z" ]; then rm -rf _proj && mkdir _proj && unzip -oq "$z" -d _proj; base=_proj; else base=.; fi
+          p=$(find "$base" -name package.json -not -path '*/node_modules/*' | head -1)
+          test -n "$p" || { echo "package.json tidak ditemukan. Upload ZIP ke root repo."; exit 1; }
+          echo "DIR=$(dirname "$p")" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Render frames
+      - name: Pasang ffmpeg dan dependensi
         run: |
-          cd "$(dirname "$(find . -name render.mjs -not -path '*/node_modules/*' | head -1)")"
-          npm install --no-save playwright@1.56.1
-          npx playwright install --with-deps chromium
-          N=4041
-          A=$(( ${{ matrix.part }} * N / 12 ))
-          B=$(( (${{ matrix.part }} + 1) * N / 12 - 1 ))
-          node render.mjs ../frames "$A-$B"
-          mkdir -p "$GITHUB_WORKSPACE/out_frames"
-          mv ../frames/*.jpg "$GITHUB_WORKSPACE/out_frames/"
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          cd "$DIR" && npm ci --no-audit --no-fund && npx remotion browser ensure
+      - name: Gate checker
+        run: cd "$DIR" && npx tsx checks/gates.ts
+      - name: Render potongan ${{ matrix.part }}
+        run: |
+          cd "$DIR"
+          size=$(( (TOTAL + PARTS - 1) / PARTS ))
+          a=$(( ${{ matrix.part }} * size )); b=$(( a + size - 1 ))
+          if [ $b -ge $TOTAL ]; then b=$(( TOTAL - 1 )); fi
+          n=$(printf "%02d" ${{ matrix.part }})
+          npx remotion render src/index.ts Video "out/part-$n.mp4" --frames=$a-$b --muted --concurrency=2
       - uses: actions/upload-artifact@v4
         with:
-          name: frames-${{ matrix.part }}
-          path: out_frames
-          retention-days: 1
+          name: part-${{ matrix.part }}
+          path: ${{ env.DIR }}/out/part-*.mp4
+          if-no-files-found: error
+          retention-days: 3
   video:
     needs: frames
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip
-        run: for z in *.zip; do [ -f "$z" ] && unzip -oq "$z"; done; true
+      - name: Unzip proyek (kalau ZIP ada di root)
+        run: |
+          z=$(ls *.zip 2>/dev/null | sort -V | tail -1 || true)
+          if [ -n "$z" ]; then mkdir -p _proj && unzip -oq "$z" -d _proj; base=_proj; else base=.; fi
+          p=$(find "$base" -name package.json -not -path '*/node_modules/*' | head -1)
+          echo "DIR=$(dirname "$p")" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
-          pattern: frames-*
-          path: all_frames
+          pattern: part-*
+          path: parts
           merge-multiple: true
-      - name: Install ffmpeg dan numpy
+      - name: Rakit MP4
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
-          pip install numpy
-      - name: Rakit MP4
-        run: |
-          test "$(ls all_frames | wc -l)" -eq 4041
-          cd "$(dirname "$(find . -name audio.py | head -1)")"
-          python3 audio.py
-          ffmpeg -v error -y -framerate 30 -i "$GITHUB_WORKSPACE/all_frames/f%04d.jpg" -i mix.wav -c:v libx264 -crf 19 -preset medium -pix_fmt yuv420p -c:a aac -b:a 192k -shortest -movflags +faststart "$GITHUB_WORKSPACE/botol-mbah-darso.mp4"
+          test "$(ls parts/part-*.mp4 | wc -l)" -eq "$PARTS"
+          for f in $(ls parts/part-*.mp4 | sort); do echo "file '$PWD/$f'"; done > list.txt
+          ffmpeg -y -f concat -safe 0 -i list.txt -i "$DIR/public/mix.wav" -map 0:v -map 1:a -c:v copy -c:a aac -b:a 192k -shortest -movflags +faststart "$NAME.mp4"
+          ffprobe -v error -show_entries format=duration -of csv=p=0 "$NAME.mp4"
       - uses: actions/upload-artifact@v4
         with:
-          name: video-botol-mbah-darso
-          path: botol-mbah-darso.mp4
+          name: video-${{ env.NAME }}
+          path: ${{ env.NAME }}.mp4
+          retention-days: 14
+      - name: Laporan gerak (tidak menggagalkan video)
+        continue-on-error: true
+        run: |
+          pip install numpy opencv-python-headless
+          python -I "$DIR/checks/smooth_camera.py" "$NAME.mp4" || true
+          python -I "$DIR/checks/still_frame.py" "$NAME.mp4" || true
