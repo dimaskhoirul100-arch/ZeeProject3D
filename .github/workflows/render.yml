@@ -1,82 +1,63 @@
 name: render-video
 on:
-  workflow_dispatch:
   push:
-    paths: ['cermin-retak-pak-karman.zip', '.github/workflows/main.yml']
-concurrency:
-  group: render-video
-  cancel-in-progress: true
+  workflow_dispatch:
 jobs:
   frames:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@v4
-      - name: Buka ZIP dan cari folder proyek
-        run: |
-          unzip -o -q cermin-retak-pak-karman.zip
-          F=cermin/render.mjs
-          [ -f "$F" ] || { echo "cermin-retak-pak-karman.zip belum ada di root repo."; exit 1; }
-          echo "PROJ=$(dirname "$F")" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Pasang alat
+        with: { node-version: 22 }
+      - name: Siapkan proyek
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-          cd "$PROJ"
-          npm install --no-audit --no-fund
+          shopt -s nullglob
+          for z in *.zip; do unzip -oq "$z"; done
+          DIR=$(dirname "$(find . -name render.mjs -not -path '*/node_modules/*' | head -1)")
+          echo "DIR=$DIR" >> "$GITHUB_ENV"
+          cd "$DIR"
+          npm i --no-save playwright@1.63.0
           npx playwright install --with-deps chromium
+          node tools/camgate.mjs
       - name: Render frame
         run: |
-          cd "$PROJ"
-          TOTAL=$(node -e "import('./web/timeline.js').then(m=>console.log(m.TOTAL))")
-          SIZE=$(( (TOTAL + 11) / 12 ))
-          A=$(( ${{ matrix.part }} * SIZE ))
-          B=$(( A + SIZE - 1 ))
-          [ $B -ge $TOTAL ] && B=$(( TOTAL - 1 ))
-          node render.mjs ../frames_out "$A-$B" | grep -v "GL Driver"
-          test -f ../frames_out/$(printf 'f%04d.jpg' $B)
-          mkdir -p "$GITHUB_WORKSPACE/out_frames"
-          mv ../frames_out/*.jpg "$GITHUB_WORKSPACE/out_frames/"
+          cd "$DIR"
+          TOTAL=$(node -p "require('./web/words.json').frames")
+          A=$(( TOTAL * ${{ matrix.part }} / 12 ))
+          B=$(( TOTAL * (${{ matrix.part }} + 1) / 12 - 1 ))
+          node render.mjs frames "$A-$B"
+          mkdir -p "$GITHUB_WORKSPACE/hasil" && cp frames/*.jpg "$GITHUB_WORKSPACE/hasil/"
       - uses: actions/upload-artifact@v4
         with:
           name: frames-${{ matrix.part }}
-          path: out_frames
-          compression-level: 0
+          path: hasil
           retention-days: 1
+          compression-level: 0
   video:
     needs: frames
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Buka ZIP dan cari folder proyek
-        run: |
-          unzip -o -q cermin-retak-pak-karman.zip
-          F=cermin/render.mjs
-          echo "PROJ=$(dirname "$F")" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
-        with:
-          pattern: frames-*
-          path: all_frames
-          merge-multiple: true
+        with: { pattern: frames-*, merge-multiple: true, path: hasil }
       - name: Rakit MP4
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg
-          echo "Jumlah frame: $(ls all_frames | wc -l)"
-          ffmpeg -v error -y -framerate 30 -i all_frames/f%04d.jpg -i "$PROJ/mix.flac" \
-            -map 0:v -map 1:a -af "volume=7dB,alimiter=limit=0.89:level=false" \
-            -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -c:a aac -b:a 192k -ar 48000 -ac 2 \
-            -shortest -movflags +faststart cermin-retak-pak-karman.mp4
-          ffprobe -v error -show_entries format=duration,size cermin-retak-pak-karman.mp4
+          sudo apt-get install -y ffmpeg python3-numpy
+          shopt -s nullglob
+          for z in *.zip; do unzip -oq "$z"; done
+          DIR=$(dirname "$(find . -name render.mjs -not -path '*/node_modules/*' | head -1)")
+          mkdir -p "$DIR/frames" && mv hasil/*.jpg "$DIR/frames/"
+          cd "$DIR"
+          N=$(ls frames | wc -l); T=$(python3 -c "import json;print(json.load(open('web/words.json'))['frames'])")
+          echo "frame: $N dari $T"; test "$N" -eq "$T"
+          bash tools/finish.sh "$GITHUB_WORKSPACE/bagas-penumpang-pancingan.mp4"
       - uses: actions/upload-artifact@v4
         with:
-          name: video-cermin-retak-pak-karman
-          path: cermin-retak-pak-karman.mp4
-          compression-level: 0
+          name: video-bagas-penumpang-pancingan
+          path: bagas-penumpang-pancingan.mp4
