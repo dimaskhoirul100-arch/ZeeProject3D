@@ -2,67 +2,76 @@ name: render-video
 on:
   workflow_dispatch:
   push:
-    paths: ["*.zip", ".github/workflows/main.yml"]
+    branches: [main, master]
+env:
+  TOTAL: "4110"
+  CHUNKS: "12"
 jobs:
   frames:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip proyek
+      - name: Unzip kalau ZIP ada di root
         run: |
-          if [ ! -f warung-melamun/package.json ]; then for z in *.zip; do unzip -oq "$z"; done; fi
-          test -f warung-melamun/package.json
+          shopt -s nullglob
+          for z in *.zip; do unzip -o -q "$z"; done
+          P=$(dirname "$(find . -name remotion.config.ts -not -path '*/node_modules/*' | head -n1)")
+          echo "PROJ=$P" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Install
-        working-directory: warung-melamun
+      - name: Pasang dependensi
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          cd "$PROJ"
           npm ci
           npx remotion browser ensure
-      - name: Render potongan
-        working-directory: warung-melamun
+      - name: Render frame
         run: |
-          TOTAL=4463
-          PER=$(( (TOTAL + 11) / 12 ))
-          A=$(( ${{ matrix.part }} * PER ))
-          B=$(( A + PER - 1 ))
-          if [ $B -ge $TOTAL ]; then B=$(( TOTAL - 1 )); fi
-          npx remotion render src/index.tsx Video out/part.mp4 --frames=$A-$B --muted --gl=swangle --concurrency=2 --timeout=180000
-          mv out/part.mp4 out/part-$(printf '%02d' ${{ matrix.part }}).mp4
+          cd "$PROJ"
+          SIZE=$(( (TOTAL + CHUNKS - 1) / CHUNKS ))
+          FROM=$(( ${{ matrix.chunk }} * SIZE ))
+          TO=$(( FROM + SIZE - 1 ))
+          if [ $TO -ge $TOTAL ]; then TO=$(( TOTAL - 1 )); fi
+          npx remotion render src/index.ts Video out/seq --sequence --frames=$FROM-$TO --image-format=jpeg --jpeg-quality=92 --concurrency=2 --timeout=120000
       - uses: actions/upload-artifact@v4
         with:
-          name: part-${{ matrix.part }}
-          path: warung-melamun/out/part-*.mp4
+          name: frames-${{ matrix.chunk }}
+          path: ${{ env.PROJ }}/out/seq
+          retention-days: 2
   video:
     needs: frames
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip proyek
+      - name: Unzip kalau ZIP ada di root
         run: |
-          if [ ! -f warung-melamun/package.json ]; then for z in *.zip; do unzip -oq "$z"; done; fi
+          shopt -s nullglob
+          for z in *.zip; do unzip -o -q "$z"; done
+          P=$(dirname "$(find . -name remotion.config.ts -not -path '*/node_modules/*' | head -n1)")
+          echo "PROJ=$P" >> "$GITHUB_ENV"
+      - name: Pasang ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - uses: actions/download-artifact@v4
         with:
-          pattern: part-*
-          path: parts
+          pattern: frames-*
+          path: all
           merge-multiple: true
       - name: Rakit MP4
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg python3-numpy
-          (cd warung-melamun && python3 audio/mix.py)
-          for f in parts/part-*.mp4; do echo "file '$PWD/$f'"; done > list.txt
-          test $(wc -l < list.txt) -eq 12
-          ffmpeg -y -f concat -safe 0 -i list.txt -i warung-melamun/audio/mix.wav -map 0:v -map 1:a -c:v copy -c:a aac -b:a 192k -movflags +faststart warung-kopi-mas-darto.mp4
+          mkdir seq
+          i=0
+          for f in $(ls all/*.jpeg | sed -E 's/.*-([0-9]+)\.jpeg$/\1 &/' | sort -n | cut -d' ' -f2); do
+            cp "$f" "seq/$(printf '%05d' $i).jpg"; i=$((i+1))
+          done
+          echo "jumlah frame: $i (harus $TOTAL)"
+          test "$i" -eq "$TOTAL"
+          ffmpeg -y -framerate 30 -i seq/%05d.jpg -i "$PROJ/public/mix.mp3" -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a aac -b:a 192k -shortest batu-antrean.mp4
       - uses: actions/upload-artifact@v4
         with:
-          name: video-warung-kopi-mas-darto
-          path: warung-kopi-mas-darto.mp4
+          name: video-batu-antrean
+          path: batu-antrean.mp4
