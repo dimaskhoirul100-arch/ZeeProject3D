@@ -1,50 +1,68 @@
-name: render-knalpot-brong
-on: [workflow_dispatch, push]
+name: render-video
+on:
+  workflow_dispatch:
+  push:
+    paths: ["**.zip", "src/**", ".github/workflows/main.yml"]
+
 jobs:
   frames:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 340
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        bagian: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip
-        run: if ls *.zip >/dev/null 2>&1; then unzip -oq '*.zip'; fi
       - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - run: npm ci || npm install
-      - name: Render
+        with:
+          node-version: 22
+      - name: Unzip kalau ada ZIP di root
         run: |
-          TOTAL=4185; SIZE=$(( (TOTAL+11)/12 ))
-          A=$(( ${{ matrix.part }} * SIZE )); B=$(( A + SIZE - 1 ))
-          if [ $B -ge $TOTAL ]; then B=$(( TOTAL - 1 )); fi
-          npx remotion render src/Video.tsx Knalpot out/part.mp4 --frames=$A-$B --muted --gl=swangle --concurrency=2 --timeout=120000
-          mv out/part.mp4 out/part-$(printf %02d ${{ matrix.part }}).mp4
+          for z in ./*.zip; do [ -f "$z" ] && unzip -oq "$z" -d . ; done
+          P=$(find . -name package.json -not -path '*/node_modules/*' | head -n 1)
+          [ -n "$P" ] || { echo "package.json tidak ketemu"; exit 1; }
+          echo "PROYEK=$(dirname "$P")" >> "$GITHUB_ENV"
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install dependensi
+        run: cd "$PROYEK" && npm ci && npx remotion browser ensure
+      - name: Render frame
+        run: |
+          cd "$PROYEK"
+          TOTAL=4215; PER=$(( (TOTAL + 11) / 12 ))
+          A=$(( ${{ matrix.bagian }} * PER )); B=$(( A + PER - 1 ))
+          [ $B -ge $TOTAL ] && B=$(( TOTAL - 1 ))
+          npx remotion render src/index.ts Cerita "$GITHUB_WORKSPACE/frames" --sequence --frames=$A-$B --image-format=jpeg --jpeg-quality=92 --gl=swangle --concurrency=2 --timeout=180000
       - uses: actions/upload-artifact@v4
         with:
-          name: part-${{ matrix.part }}
-          path: out/part-*.mp4
-  merge:
+          name: frames-${{ matrix.bagian }}
+          path: frames
+          retention-days: 2
+
+  video:
     needs: frames
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip
-        run: if ls *.zip >/dev/null 2>&1; then unzip -oq '*.zip'; fi
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Unzip kalau ada ZIP di root
+        run: |
+          for z in ./*.zip; do [ -f "$z" ] && unzip -oq "$z" -d . ; done
+          P=$(find . -name package.json -not -path '*/node_modules/*' | head -n 1)
+          echo "PROYEK=$(dirname "$P")" >> "$GITHUB_ENV"
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - uses: actions/download-artifact@v4
         with:
-          pattern: part-*
-          path: parts
+          pattern: frames-*
+          path: frames
           merge-multiple: true
-      - name: Gabung video dan audio
+      - name: Rakit MP4
         run: |
-          for f in parts/part-*.mp4; do echo "file '$f'"; done > list.txt
-          ffmpeg -y -f concat -safe 0 -i list.txt -i audio/mix.wav -map 0:v -map 1:a -c:v copy -c:a aac -b:a 192k -shortest knalpot-brong.mp4
+          N=$(ls frames/*.jpeg | wc -l); echo "jumlah frame: $N"
+          [ "$N" -eq 4215 ] || { echo "frame tidak lengkap"; exit 1; }
+          ffmpeg -y -framerate 30 -pattern_type glob -i 'frames/*.jpeg' -i "$PROYEK/assets/mix.wav" -c:v libx264 -preset medium -crf 19 -pix_fmt yuv420p -c:a aac -b:a 192k -shortest -movflags +faststart wali-kota-sewa-pengantin.mp4
       - uses: actions/upload-artifact@v4
         with:
-          name: video-knalpot-brong
-          path: knalpot-brong.mp4
+          name: video-wali-kota-sewa-pengantin
+          path: wali-kota-sewa-pengantin.mp4
