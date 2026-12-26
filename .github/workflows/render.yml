@@ -1,57 +1,49 @@
 name: render-video
 on:
-  workflow_dispatch:
   push:
-    paths: ["**.zip", "src/**", ".github/workflows/main.yml"]
-
+    branches: [main]
+  workflow_dispatch:
 jobs:
   frames:
     runs-on: ubuntu-latest
-    timeout-minutes: 340
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
-        bagian: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        part: [0,1,2,3,4,5,6,7,8,9,10,11]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Unzip kalau ada ZIP di root
+      - name: Unzip kalau ZIP ada di root
         run: |
-          for z in ./*.zip; do [ -f "$z" ] && unzip -oq "$z" -d . ; done
-          P=$(find . -name package.json -not -path '*/node_modules/*' | head -n 1)
-          [ -n "$P" ] || { echo "package.json tidak ketemu"; exit 1; }
-          echo "PROYEK=$(dirname "$P")" >> "$GITHUB_ENV"
-      - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - name: Install dependensi
-        run: cd "$PROYEK" && npm ci && npx remotion browser ensure
+          shopt -s nullglob
+          for z in *.zip; do unzip -oq "$z"; done
+          test -f package.json || { echo "package.json tidak ketemu"; exit 1; }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: npm ci
+      - run: npx remotion browser ensure
+      - run: npm run check
       - name: Render frame
         run: |
-          cd "$PROYEK"
-          TOTAL=4215; PER=$(( (TOTAL + 11) / 12 ))
-          A=$(( ${{ matrix.bagian }} * PER )); B=$(( A + PER - 1 ))
-          [ $B -ge $TOTAL ] && B=$(( TOTAL - 1 ))
-          npx remotion render src/index.ts Cerita "$GITHUB_WORKSPACE/frames" --sequence --frames=$A-$B --image-format=jpeg --jpeg-quality=92 --gl=swangle --concurrency=2 --timeout=180000
+          TOTAL=3617; SIZE=$(( (TOTAL + 11) / 12 ))
+          A=$(( ${{ matrix.part }} * SIZE )); B=$(( A + SIZE - 1 ))
+          if [ $B -ge $TOTAL ]; then B=$(( TOTAL - 1 )); fi
+          npx remotion render src/index.tsx Video out/frames --sequence --image-format=jpeg --jpeg-quality=92 --frames=$A-$B --concurrency=2 --timeout=120000 --gl=swangle
       - uses: actions/upload-artifact@v4
         with:
-          name: frames-${{ matrix.bagian }}
-          path: frames
-          retention-days: 2
-
+          name: frames-${{ matrix.part }}
+          path: out/frames
+          retention-days: 1
   video:
     needs: frames
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip kalau ada ZIP di root
-        run: |
-          for z in ./*.zip; do [ -f "$z" ] && unzip -oq "$z" -d . ; done
-          P=$(find . -name package.json -not -path '*/node_modules/*' | head -n 1)
-          echo "PROYEK=$(dirname "$P")" >> "$GITHUB_ENV"
-      - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: |
+          shopt -s nullglob
+          for z in *.zip; do unzip -oq "$z"; done
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - uses: actions/download-artifact@v4
         with:
           pattern: frames-*
@@ -59,10 +51,17 @@ jobs:
           merge-multiple: true
       - name: Rakit MP4
         run: |
-          N=$(ls frames/*.jpeg | wc -l); echo "jumlah frame: $N"
-          [ "$N" -eq 4215 ] || { echo "frame tidak lengkap"; exit 1; }
-          ffmpeg -y -framerate 30 -pattern_type glob -i 'frames/*.jpeg' -i "$PROYEK/assets/mix.wav" -c:v libx264 -preset medium -crf 19 -pix_fmt yuv420p -c:a aac -b:a 192k -shortest -movflags +faststart wali-kota-sewa-pengantin.mp4
+          for f in frames/*.jpeg; do n=${f##*-}; n=${n%.jpeg}; mv "$f" "frames/$(printf %05d $((10#$n))).jpeg"; done
+          N=$(ls frames | wc -l); echo "jumlah frame: $N"; test "$N" -eq 3617
+          mkdir -p out
+          ffmpeg -y -framerate 30 -pattern_type glob -i 'frames/*.jpeg' -i public/mix.wav -c:v libx264 -crf 18 -preset medium -pix_fmt yuv420p -c:a aac -b:a 192k -shortest out/antrean-setrika-kelurahan.mp4
       - uses: actions/upload-artifact@v4
         with:
-          name: video-wali-kota-sewa-pengantin
-          path: wali-kota-sewa-pengantin.mp4
+          name: video-antrean-setrika-kelurahan
+          path: out/antrean-setrika-kelurahan.mp4
+      - name: Laporan gate video (tidak menggagalkan)
+        continue-on-error: true
+        run: |
+          pip install numpy opencv-python-headless
+          python checks/smooth_camera.py out/antrean-setrika-kelurahan.mp4 || true
+          python checks/still_frame.py out/antrean-setrika-kelurahan.mp4 || true
