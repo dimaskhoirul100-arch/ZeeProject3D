@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   siapkan:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Unzip bila ZIP ada di root
@@ -37,7 +37,7 @@ jobs:
           retention-days: 3
   frames:
     needs: siapkan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 350
     strategy:
       fail-fast: false
@@ -62,7 +62,7 @@ jobs:
           retention-days: 3
   video:
     needs: frames
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
         with: { name: proyek }
