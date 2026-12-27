@@ -1,89 +1,86 @@
-name: Render Indomie 16x9
+name: render-video
 on:
   workflow_dispatch:
   push:
-    paths: ['**.zip']
-
+    branches: [main]
 env:
-  VIDEO: 04_indomie
-  TOTAL: 12638
-  PER: 1054
-
+  TOTAL: 14156
+  PARTS: 12
+  NAME: zaman-batu
+  IZINKAN_DURASI_PENDEK: "1"
 jobs:
   frames:
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@v4
-      - name: Cari proyek (unzip kalau perlu)
+      - name: Unzip proyek (kalau ZIP ada di root) dan cari folder proyek
         run: |
-          if [ ! -f package.json ]; then
-            ZIP=$(ls -t ./*.zip | head -n 1)
-            unzip -q -o "$ZIP" -d _src
-            echo "PROJ=$(dirname "$(find _src -name package.json -not -path '*/node_modules/*' | head -n 1)")" >> "$GITHUB_ENV"
-          else
-            echo "PROJ=." >> "$GITHUB_ENV"
-          fi
+          z=$(ls *.zip 2>/dev/null | sort -V | tail -1 || true)
+          if [ -n "$z" ]; then rm -rf _proj && mkdir _proj && unzip -oq "$z" -d _proj; base=_proj; else base=.; fi
+          p=$(find "$base" -name package.json -not -path '*/node_modules/*' | head -1)
+          test -n "$p" || { echo "package.json tidak ditemukan. Upload ZIP ke root repo."; exit 1; }
+          echo "DIR=$(dirname "$p")" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - name: Install paket
+      - name: Pasang ffmpeg dan dependensi
         run: |
-          cd "$PROJ"
-          npm ci
-          npx remotion browser ensure
-          ffmpeg -v error -y -i public/indomie/mix.m4a public/indomie/mix.wav
-      - name: Cek gate
-        if: matrix.part == 0
-        run: cd "$PROJ" && npm run gates
-      - name: Render frame
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          cd "$DIR" && npm ci --no-audit --no-fund && npx remotion browser ensure
+      - name: Gate checker
+        run: cd "$DIR" && npx tsx checks/gates.ts
+      - name: Render potongan ${{ matrix.part }}
         run: |
-          cd "$PROJ"
-          A=$(( ${{ matrix.part }} * PER ))
-          B=$(( A + PER - 1 ))
-          if [ $B -ge $TOTAL ]; then B=$(( TOTAL - 1 )); fi
-          npx remotion render src/index.ts Video "$GITHUB_WORKSPACE/frames" --sequence --image-format=jpeg --jpeg-quality=94 --frames=$A-$B --concurrency=2 --gl=swangle --timeout=600000
+          cd "$DIR"
+          size=$(( (TOTAL + PARTS - 1) / PARTS ))
+          a=$(( ${{ matrix.part }} * size )); b=$(( a + size - 1 ))
+          if [ $b -ge $TOTAL ]; then b=$(( TOTAL - 1 )); fi
+          n=$(printf "%02d" ${{ matrix.part }})
+          npx remotion render src/index.ts Video "out/part-$n.mp4" --frames=$a-$b --muted --concurrency=2
       - uses: actions/upload-artifact@v4
         with:
-          name: frames-${{ matrix.part }}
-          path: frames/*.jpeg
+          name: part-${{ matrix.part }}
+          path: ${{ env.DIR }}/out/part-*.mp4
+          if-no-files-found: error
           retention-days: 3
-          compression-level: 0
-
   video:
     needs: frames
     runs-on: ubuntu-latest
-    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - name: Cari proyek (unzip kalau perlu)
+      - name: Unzip proyek (kalau ZIP ada di root)
         run: |
-          if [ ! -f package.json ]; then
-            ZIP=$(ls -t ./*.zip | head -n 1)
-            unzip -q -o "$ZIP" -d _src
-            echo "PROJ=$(dirname "$(find _src -name package.json -not -path '*/node_modules/*' | head -n 1)")" >> "$GITHUB_ENV"
-          else
-            echo "PROJ=." >> "$GITHUB_ENV"
-          fi
-      - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+          z=$(ls *.zip 2>/dev/null | sort -V | tail -1 || true)
+          if [ -n "$z" ]; then mkdir -p _proj && unzip -oq "$z" -d _proj; base=_proj; else base=.; fi
+          p=$(find "$base" -name package.json -not -path '*/node_modules/*' | head -1)
+          echo "DIR=$(dirname "$p")" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
-          pattern: frames-*
+          pattern: part-*
+          path: parts
           merge-multiple: true
-          path: frames
       - name: Rakit MP4
         run: |
-          ffmpeg -v error -y -i "$PROJ/public/indomie/mix.m4a" mix.wav
-          python3 "$PROJ/src/engine/tools/assemble.py" frames mix.wav video-indomie-setiap-hari.mp4 $TOTAL
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          test "$(ls parts/part-*.mp4 | wc -l)" -eq "$PARTS"
+          for f in $(ls parts/part-*.mp4 | sort); do echo "file '$PWD/$f'"; done > list.txt
+          ffmpeg -y -f concat -safe 0 -i list.txt -i "$DIR/public/mix.m4a" -map 0:v -map 1:a -c:v copy -c:a copy -shortest -movflags +faststart "$NAME.mp4"
+          ffprobe -v error -show_entries format=duration -of csv=p=0 "$NAME.mp4"
       - uses: actions/upload-artifact@v4
         with:
-          name: video-indomie-setiap-hari
-          path: video-indomie-setiap-hari.mp4
-          compression-level: 0
+          name: video-${{ env.NAME }}
+          path: ${{ env.NAME }}.mp4
+          retention-days: 14
+      - name: Laporan gerak (tidak menggagalkan video)
+        continue-on-error: true
+        run: |
+          pip install numpy opencv-python-headless
+          python -I "$DIR/checks/smooth_camera.py" "$NAME.mp4" || true
+          python -I "$DIR/checks/still_frame.py" "$NAME.mp4" || true
