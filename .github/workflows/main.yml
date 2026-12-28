@@ -2,81 +2,65 @@ name: render-video
 on:
   workflow_dispatch:
   push:
-    branches: [main, master]
-permissions:
-  contents: read
+    paths: ['*.zip']
+
 jobs:
-  siapkan:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Unzip bila ZIP ada di root
-        run: |
-          mkdir -p /tmp/proj
-          Z=$(ls *.zip 2>/dev/null | head -n1 || true)
-          if [ -n "$Z" ]; then unzip -oq "$Z" -d /tmp/proj; else cp -r . /tmp/proj/; fi
-          test -f /tmp/proj/render.mjs
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - uses: actions/setup-python@v5
-        with: { python-version: '3.12' }
-      - name: Waktu subtitle, gate kamera, audio
-        working-directory: /tmp/proj
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-          pip install numpy faster-whisper==1.1.1 requests
-          python timing.py --whisper
-          node gate.mjs
-          python audio.py
-      - uses: actions/upload-artifact@v4
-        with:
-          name: proyek
-          path: /tmp/proj
-          include-hidden-files: false
-          retention-days: 3
   frames:
-    needs: siapkan
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
         part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
-      - uses: actions/download-artifact@v4
-        with: { name: proyek }
+      - uses: actions/checkout@v4
+      - name: Unzip
+        run: if ls *.zip >/dev/null 2>&1; then unzip -oq "$(ls -t *.zip | head -1)"; fi
       - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - name: Render bagian ${{ matrix.part }}
+        with:
+          node-version: 22
+      - name: Install
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
-          npm install --no-save playwright@1.56.1
+          npm i --no-save playwright@1.56.1
           npx playwright install --with-deps chromium
-          node render.mjs part ${{ matrix.part }} 12
+      - name: Gate kamera
+        run: node gate.mjs
+      - name: Render
+        run: node render.mjs part ${{ matrix.part }} 12
       - uses: actions/upload-artifact@v4
         with:
           name: part-${{ matrix.part }}
-          path: out/part*.mp4
+          path: out/part-*.mp4
           retention-days: 3
+
   video:
     needs: frames
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
-        with: { name: proyek }
-      - uses: actions/download-artifact@v4
-        with: { pattern: part-*, path: out, merge-multiple: true }
-      - name: Rakit MP4
+      - uses: actions/checkout@v4
+      - name: Unzip
+        run: if ls *.zip >/dev/null 2>&1; then unzip -oq "$(ls -t *.zip | head -1)"; fi
+      - name: Install
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
-          test $(ls out/part*.mp4 | wc -l) -eq 12
-          for f in out/part*.mp4; do echo "file '$PWD/$f'"; done > list.txt
-          ffmpeg -v error -y -f concat -safe 0 -i list.txt -i work/mix.wav -map 0:v -map 1:a -c:v copy -c:a aac -b:a 192k -movflags +faststart bayar-kos-pakai-jam-tidur.mp4
-          ffprobe -v error -show_entries format=duration -show_entries stream=width,height -of compact bayar-kos-pakai-jam-tidur.mp4
+          pip install numpy
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          path: out
+          merge-multiple: true
+      - name: Rakit MP4
+        run: |
+          python3 audio.py
+          python3 mix.py
+          test "$(ls out/part-*.mp4 | wc -l)" -eq 12
+          for f in out/part-*.mp4; do echo "file '$f'"; done > list.txt
+          ffmpeg -v error -y -f concat -safe 0 -i list.txt -i mix_raw.wav -map 0:v -map 1:a -c:v copy -c:a aac -b:a 192k -movflags +faststart Kiamat-Dimulai-Jam-Enam.mp4
+          ffprobe -v error -show_entries format=duration -of csv=p=0 Kiamat-Dimulai-Jam-Enam.mp4
       - uses: actions/upload-artifact@v4
         with:
-          name: video-bayar-kos-pakai-jam-tidur
-          path: bayar-kos-pakai-jam-tidur.mp4
+          name: video-Kiamat-Dimulai-Jam-Enam
+          path: Kiamat-Dimulai-Jam-Enam.mp4
