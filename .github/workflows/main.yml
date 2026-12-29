@@ -2,78 +2,66 @@ name: render-video
 on:
   workflow_dispatch:
   push:
-    paths: ['**.zip', '.github/workflows/main.yml']
+    paths: ['**.zip', 'src/**', 'public/**', '.github/workflows/main.yml']
+env:
+  JOBS: 12
 jobs:
   frames:
     runs-on: ubuntu-latest
-    timeout-minutes: 355
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
         part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip proyek
+      - name: Unzip project if a ZIP is in the repo root
         run: |
-          if ls *.zip >/dev/null 2>&1; then for z in *.zip; do unzip -o -q "$z"; done; fi
-          F=$(find . -name shots.txt -not -path '*/node_modules/*' | head -1)
-          test -n "$F" || { echo "Proyek tidak ditemukan: upload ZIP ke root repo"; exit 1; }
-          echo "PROJ=$(dirname "$F")" >> "$GITHUB_ENV"
+          shopt -s nullglob
+          for z in *.zip; do unzip -o -q "$z" -x '.github/*'; done
+          test -f package.json
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Pasang alat
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: npm ci --no-audit --no-fund
+      - run: npx remotion browser ensure
+      - run: npm run gates
+      - name: Render part
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-          cd "$PROJ"
-          npm install --no-save playwright@1.63.0
-          npx playwright install --with-deps chromium
-      - name: Render bagian ${{ matrix.part }}
-        run: |
-          cd "$PROJ"
-          TOTAL=$(node -p "require('fs').readFileSync('web/timeline.js','utf8').match(/TOTAL=(\d+)/)[1]")
-          SIZE=$(( (TOTAL + 11) / 12 ))
-          A=$(( ${{ matrix.part }} * SIZE ))
-          B=$(( A + SIZE - 1 ))
-          [ $B -ge $TOTAL ] && B=$(( TOTAL - 1 ))
-          node render.mjs frames "$A-$B" | grep -v '^PAGE'
-          mkdir -p segments
-          P=$(printf '%02d' ${{ matrix.part }})
-          ffmpeg -v error -y -framerate 30 -start_number $A -i frames/f%04d.jpg -frames:v $(( B - A + 1 )) -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p segments/seg$P.mp4
-          cp segments/seg$P.mp4 "$GITHUB_WORKSPACE/seg$P.mp4"
+          TOTAL=23358
+          SIZE=$(( (TOTAL + JOBS - 1) / JOBS ))
+          START=$(( ${{ matrix.part }} * SIZE ))
+          END=$(( START + SIZE - 1 ))
+          if [ $END -ge $TOTAL ]; then END=$(( TOTAL - 1 )); fi
+          NAME=$(printf 'part-%02d' ${{ matrix.part }})
+          npx remotion render src/index.ts Video "out/$NAME.mp4" --frames=$START-$END --muted --gl=swangle --codec=h264 --crf=21
       - uses: actions/upload-artifact@v4
         with:
-          name: seg-${{ matrix.part }}
-          path: seg*.mp4
-          retention-days: 3
+          name: part-${{ matrix.part }}
+          path: out/part-*.mp4
+          retention-days: 1
   video:
     needs: frames
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip proyek
+      - name: Unzip project if a ZIP is in the repo root
         run: |
-          if ls *.zip >/dev/null 2>&1; then for z in *.zip; do unzip -o -q "$z"; done; fi
-          echo "PROJ=$(dirname "$(find . -name shots.txt | head -1)")" >> "$GITHUB_ENV"
+          shopt -s nullglob
+          for z in *.zip; do unzip -o -q "$z" -x '.github/*'; done
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - uses: actions/download-artifact@v4
         with:
-          pattern: seg-*
-          path: dl
+          pattern: part-*
+          path: parts
           merge-multiple: true
-      - name: Rakit MP4
+      - name: Assemble MP4
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-          pip install numpy
-          mkdir -p "$PROJ/segments"
-          cp dl/seg*.mp4 "$PROJ/segments/"
-          test $(ls "$PROJ/segments" | wc -l) -eq 12
-          cd "$PROJ"
-          bash finish.sh coba-bayangin-tidur-satu-jam
-          mkdir -p "$GITHUB_WORKSPACE/hasil"
-          cp out/coba-bayangin-tidur-satu-jam.mp4 thumbnails/*.jpg "$GITHUB_WORKSPACE/hasil/"
+          test $(ls parts/*.mp4 | wc -l) -eq 12
+          for f in $(ls parts/*.mp4 | sort); do echo "file '$PWD/$f'"; done > list.txt
+          ffmpeg -y -f concat -safe 0 -i list.txt -i public/mix.m4a -map 0:v -map 1:a -c copy -movflags +faststart saldo-1-miliar-jam-tiga-pagi.mp4
       - uses: actions/upload-artifact@v4
         with:
-          name: video-coba-bayangin-tidur-satu-jam
-          path: hasil/
+          name: video-saldo-1-miliar-jam-tiga-pagi
+          path: saldo-1-miliar-jam-tiga-pagi.mp4
