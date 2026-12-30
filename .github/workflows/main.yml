@@ -1,67 +1,105 @@
-name: render-video
+name: Render Shift Malam 16x9
 on:
   workflow_dispatch:
   push:
-    paths: ['**.zip', 'src/**', 'public/**', '.github/workflows/main.yml']
+    paths: ['shift-malam*.zip']
+
+concurrency:
+  group: render-shift
+  cancel-in-progress: true
+
 env:
-  JOBS: 12
+  TOTAL: 29827
+  PER: 2486
+
 jobs:
   frames:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 355
     strategy:
       fail-fast: false
       matrix:
         part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip project if a ZIP is in the repo root
+      - name: Unzip proyek
         run: |
-          shopt -s nullglob
-          for z in *.zip; do unzip -o -q "$z" -x '.github/*'; done
-          test -f package.json
+          ZIP=$(ls -t ./shift-malam*.zip 2>/dev/null | head -n 1)
+          if [ -n "$ZIP" ]; then
+            unzip -q -o "$ZIP" -d _src
+            echo "PROJ=_src" >> "$GITHUB_ENV"
+          else
+            echo "PROJ=." >> "$GITHUB_ENV"
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - run: npm ci --no-audit --no-fund
-      - run: npx remotion browser ensure
-      - run: npm run gates
-      - name: Render part
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install paket
         run: |
-          TOTAL=23358
-          SIZE=$(( (TOTAL + JOBS - 1) / JOBS ))
-          START=$(( ${{ matrix.part }} * SIZE ))
-          END=$(( START + SIZE - 1 ))
-          if [ $END -ge $TOTAL ]; then END=$(( TOTAL - 1 )); fi
-          NAME=$(printf 'part-%02d' ${{ matrix.part }})
-          npx remotion render src/index.ts Video "out/$NAME.mp4" --frames=$START-$END --muted --gl=swangle --codec=h264 --crf=21
+          cd "$PROJ"
+          npm ci
+          npx remotion browser ensure
+          ffmpeg -v error -y -i public/shift/mix.m4a public/shift/mix.wav
+      - name: Cek gate
+        if: matrix.part == 0
+        run: cd "$PROJ" && npm run gates
+      - name: Render frame
+        run: |
+          cd "$PROJ"
+          A=$(( ${{ matrix.part }} * PER ))
+          B=$(( A + PER - 1 ))
+          if [ $B -ge $TOTAL ]; then B=$(( TOTAL - 1 )); fi
+          npx remotion render src/index.ts Video "$GITHUB_WORKSPACE/frames" --sequence --image-format=jpeg --jpeg-quality=94 --frames=$A-$B --concurrency=2 --gl=swangle --timeout=600000
+      - name: Jadikan potongan video
+        run: |
+          mkdir seg ord
+          i=0
+          for f in $(ls frames/*.jpeg | sort -V); do
+            ln -s "$PWD/$f" "ord/$(printf %05d $i).jpg"
+            i=$((i+1))
+          done
+          ffmpeg -v error -y -framerate 30 -i ord/%05d.jpg -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p "seg/seg-$(printf %02d ${{ matrix.part }}).mp4"
+          echo "$i frame jadi video"
       - uses: actions/upload-artifact@v4
         with:
-          name: part-${{ matrix.part }}
-          path: out/part-*.mp4
-          retention-days: 1
+          name: seg-${{ matrix.part }}
+          path: seg/*.mp4
+          retention-days: 3
+          compression-level: 0
+
   video:
     needs: frames
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip project if a ZIP is in the repo root
+      - name: Unzip proyek
         run: |
-          shopt -s nullglob
-          for z in *.zip; do unzip -o -q "$z" -x '.github/*'; done
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+          ZIP=$(ls -t ./shift-malam*.zip 2>/dev/null | head -n 1)
+          if [ -n "$ZIP" ]; then
+            unzip -q -o "$ZIP" -d _src
+            echo "PROJ=_src" >> "$GITHUB_ENV"
+          else
+            echo "PROJ=." >> "$GITHUB_ENV"
+          fi
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - uses: actions/download-artifact@v4
         with:
-          pattern: part-*
-          path: parts
+          pattern: seg-*
           merge-multiple: true
-      - name: Assemble MP4
+          path: seg
+      - name: Rakit MP4
         run: |
-          test $(ls parts/*.mp4 | wc -l) -eq 12
-          for f in $(ls parts/*.mp4 | sort); do echo "file '$PWD/$f'"; done > list.txt
-          ffmpeg -y -f concat -safe 0 -i list.txt -i public/mix.m4a -map 0:v -map 1:a -c copy -movflags +faststart saldo-1-miliar-jam-tiga-pagi.mp4
+          for f in seg/seg-*.mp4; do echo "file '$PWD/$f'"; done > list.txt
+          test "$(wc -l < list.txt)" -eq 12
+          OUT=video-coba-bayangin-kamu-kerja-shift-malam-di-meja-nomor-tujuh.mp4
+          ffmpeg -v error -y -f concat -safe 0 -i list.txt -i "$PROJ/public/shift/mix.m4a" -map 0:v -map 1:a -c:v copy -c:a aac -b:a 192k -movflags +faststart "$OUT"
+          ffprobe -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets -of csv=p=0 "$OUT" | grep -x "$TOTAL"
       - uses: actions/upload-artifact@v4
         with:
-          name: video-saldo-1-miliar-jam-tiga-pagi
-          path: saldo-1-miliar-jam-tiga-pagi.mp4
+          name: video-coba-bayangin-kamu-kerja-shift-malam-di-meja-nomor-tujuh
+          path: video-*.mp4
+          compression-level: 0
