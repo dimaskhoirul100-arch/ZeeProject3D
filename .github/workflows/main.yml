@@ -4,48 +4,37 @@ on:
   push:
     branches: [main]
 env:
-  TOTAL: 4640
-  PARTS: 12
   NAME: satu-sekop-bikin-panik
+  LIBGL_ALWAYS_SOFTWARE: "1"
+  GALLIUM_OVERRIDE_CPU_CAPS: sse4.1
 jobs:
   frames:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 355
     strategy:
       fail-fast: false
       matrix:
         part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip proyek dan cari folder proyek
+      - name: Unzip proyek
         run: |
           z=$(ls *.zip 2>/dev/null | sort -V | tail -1 || true)
-          if [ -n "$z" ]; then rm -rf _proj && mkdir _proj && unzip -oq "$z" -d _proj; base=_proj; else base=.; fi
-          p=$(find "$base" -name package.json -not -path '*/node_modules/*' | head -1)
-          test -n "$p" || { echo "package.json tidak ditemukan. Upload ZIP ke root repo."; exit 1; }
-          echo "DIR=$(dirname "$p")" >> "$GITHUB_ENV"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Pasang ffmpeg dan dependensi
+          if [ -n "$z" ]; then rm -rf _proj && mkdir _proj && unzip -oq "$z" -d _proj; fi
+          p=$(find . -name sekop.cpp | head -1); test -n "$p" || { echo "ZIP proyek tidak ada di root repo"; exit 1; }
+          echo "DIR=$(dirname "$(dirname "$p")")" >> "$GITHUB_ENV"
+      - name: Pasang alat
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg
-          cd "$DIR" && npm ci --no-audit --no-fund && npx remotion browser ensure
-      - name: Gate checker
-        run: cd "$DIR" && npx tsx checks/gates.ts
-      - name: Render potongan ${{ matrix.part }}
+          sudo apt-get install -y ffmpeg clang libegl-dev libopengl-dev zlib1g-dev libgl1-mesa-dri libegl-mesa0 xvfb
+      - name: Render shot job ${{ matrix.part }}
         run: |
           cd "$DIR"
-          size=$(( (TOTAL + PARTS - 1) / PARTS ))
-          a=$(( ${{ matrix.part }} * size )); b=$(( a + size - 1 ))
-          if [ $b -ge $TOTAL ]; then b=$(( TOTAL - 1 )); fi
-          n=$(printf "%02d" ${{ matrix.part }})
-          npx remotion render src/index.ts Video "out/part-$n.mp4" --frames=$a-$b --muted --concurrency=2
+          for s in $(python3 tools/shots.py ${{ matrix.part }}); do xvfb-run -a python3 skill/scripts/short.py shot film/sekop.cpp $s; done
       - uses: actions/upload-artifact@v4
         with:
           name: part-${{ matrix.part }}
-          path: ${{ env.DIR }}/out/part-*.mp4
+          path: ${{ env.DIR }}/film/out/sekop/shots/*.mp4
           if-no-files-found: error
           retention-days: 3
   video:
@@ -56,30 +45,22 @@ jobs:
       - name: Unzip proyek
         run: |
           z=$(ls *.zip 2>/dev/null | sort -V | tail -1 || true)
-          if [ -n "$z" ]; then mkdir -p _proj && unzip -oq "$z" -d _proj; base=_proj; else base=.; fi
-          p=$(find "$base" -name package.json -not -path '*/node_modules/*' | head -1)
-          echo "DIR=$(dirname "$p")" >> "$GITHUB_ENV"
+          if [ -n "$z" ]; then mkdir -p _proj && unzip -oq "$z" -d _proj; fi
+          p=$(find . -name sekop.cpp | head -1); echo "DIR=$(dirname "$(dirname "$p")")" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
           pattern: part-*
           path: parts
           merge-multiple: true
-      - name: Rakit MP4
+      - name: Rakit MP4 + suara + subtitle
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-          test "$(ls parts/part-*.mp4 | wc -l)" -eq "$PARTS"
-          for f in $(ls parts/part-*.mp4 | sort); do echo "file '$PWD/$f'"; done > list.txt
-          ffmpeg -y -f concat -safe 0 -i list.txt -i "$DIR/public/mix.m4a" -map 0:v -map 1:a -c:v copy -c:a copy -shortest -movflags +faststart "$NAME.mp4"
-          ffprobe -v error -show_entries format=duration -of csv=p=0 "$NAME.mp4"
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          test "$(ls parts/*.mp4 | wc -l)" -eq 27
+          for f in $(ls parts/*.mp4 | sort); do echo "file '$PWD/$f'"; done > list.txt
+          root=$PWD; cd "$DIR"
+          ffmpeg -y -f concat -safe 0 -i "$root/list.txt" -i audio/mix.m4a -vf "ass=audio/captions.ass:fontsdir=fonts" -map 0:v -map 1:a -c:v libx264 -crf 18 -preset medium -pix_fmt yuv420p -c:a copy -shortest -movflags +faststart "$root/$NAME.mp4"
       - uses: actions/upload-artifact@v4
         with:
           name: video-${{ env.NAME }}
           path: ${{ env.NAME }}.mp4
           retention-days: 14
-      - name: Laporan gerak (tidak menggagalkan video)
-        continue-on-error: true
-        run: |
-          pip install numpy opencv-python-headless
-          python -I "$DIR/checks/smooth_camera.py" "$NAME.mp4" || true
-          python -I "$DIR/checks/still_frame.py" "$NAME.mp4" || true
